@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vllm-sim"
+version = "0.2.0"
+description = "vLLM-Sim: simulate vLLM serving on modeled hardware with an analytic cost model"
+readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "vllm==0.33.0",
+    "numpy",
+    "datasets",  # Hugging Face workloads (vLLM's own `bench` extra, minus plotting)
+]
+
+[project.optional-dependencies]
+ui = ["flask>=3", "flask-socketio>=5"]
+test = ["pytest"]
+
+[project.scripts]
+vllm-sim = "vllm_sim.cli:main"
+
+[project.entry-points."vllm.platform_plugins"]
+predsim = "vllm_sim:register_platform"
+
+[tool.setuptools.packages.find]
+include = ["vllm_sim*"]
+
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2025 The vLLM-Sim authors
+     SPDX-License-Identifier: GPL-3.0-only -->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PredSim</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/socket.io-client@4.7.5/dist/socket.io.min.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="title">
+    <h1>PredSim <span>vLLM serving simulator</span></h1>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button class="tab active" data-tab="configure">Configure</button>
+  <button class="tab" data-tab="results">Results</button>
+  <button class="tab" data-tab="telemetry">Telemetry</button>
+  <button class="tab" data-tab="cost">Cost breakdown</button>
+  <button class="tab" data-tab="compare">Compare</button>
+  <button class="tab" data-tab="sweep">Sweep</button>
+  <div class="run-picker">
+    <label for="run-select">Run</label>
+    <select id="run-select"></select>
+  </div>
+</nav>
+
+<main>
+<!-- ================= CONFIGURE ================= -->
+<section id="tab-configure" class="panel active">
+  <form id="config-form" class="config-grid" autocomplete="off">
+    <fieldset>
+      <legend>Model</legend>
+      <label>Hugging Face model
+        <input name="model" list="model-list" required>
+        <datalist id="model-list"></datalist>
+      </label>
+      <label>Label (optional) <input name="label" placeholder="auto"></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Hardware</legend>
+      <label>Device <select name="device" id="device-select"></select></label>
+      <label>Serving frontend (host CPU)
+        <span class="host-row"><select name="host_profile" id="host-select"></select>
+          <button type="button" id="measure-btn" title="Measure this machine's CPU again (no GPU, about 4 minutes)">Re-measure</button></span></label>
+      <div id="host-status" class="muted small"></div>
+      <div class="row">
+        <label>Nodes <input name="nodes" type="number" min="1" value="1"></label>
+        <label>Devices / node <input name="npus_per_node" type="number" min="1" value="8"></label>
+      </div>
+      <div class="row">
+        <label>Tensor parallel <input name="tp" type="number" min="1" value="1"></label>
+        <label>Pipeline parallel <input name="pp" type="number" min="1" value="1"></label>
+      </div>
+      <label class="check"><input name="expert_parallel" type="checkbox"> Expert parallel (MoE: whole experts per device, EP = TP)</label>
+      <div id="device-card" class="device-card"></div>
+      <div id="local-hw" class="local-hw"></div>
+      <input type="hidden" name="real_gpus">
+    </fieldset>
+
+    <fieldset>
+      <legend>Engine (vLLM)</legend>
+      <div class="row">
+        <label>Max batched tokens <input name="max_num_batched_tokens" type="number" min="16" placeholder="vLLM default"></label>
+        <label>Max sequences <input name="max_num_seqs" type="number" min="1" placeholder="vLLM default"></label>
+      </div>
+      <div class="row">
+        <label>GPU memory utilization <input name="gpu_memory_utilization" type="number" step="0.05" min="0.05" max="1" value="0.9"></label>
+        <label>Max model length <input name="max_model_len" type="number" min="16" placeholder="model default"></label>
+      </div>
+      <label class="check"><input name="prefix_caching" type="checkbox" checked> Prefix caching</label>
+      <label class="check"><input name="async_scheduling" type="checkbox" checked> Async scheduling (<code>vllm serve</code> default)</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Workload</legend>
+      <label>Workload
+        <span class="host-row"><select name="dataset" id="dataset-select"></select>
+          <button type="button" id="dataset-download" hidden>Download</button></span></label>
+      <div class="muted small" id="dataset-note"></div>
+      <div class="row">
+        <label>Prompts <input name="num_prompts" type="number" min="1" value="200"></label>
+        <label>Seed <input name="seed" type="number" value="0"></label>
+      </div>
+      <div class="row">
+        <label class="random-only">Input length <input name="input_len" type="number" min="1" value="512"></label>
+        <label>Output length <input name="output_len" type="number" min="1" value="128"
+          title="For dataset workloads: leave empty to use each prompt's own output length"></label>
+      </div>
+      <div class="row random-only">
+        <label>Length range ratio <input name="range_ratio" type="number" step="0.05" min="0" max="1" value="0"></label>
+        <label>Shared prefix length <input name="prefix_len" type="number" min="0" value="0"></label>
+      </div>
+      <div class="row">
+        <label>Request rate (req/s, 0 = all at once) <input name="request_rate" type="number" step="any" min="0" value="8"></label>
+        <label>Burstiness (1 = Poisson) <input name="burstiness" type="number" step="0.1" min="0.1" value="1"></label>
+      </div>
+      <label>Max concurrency (closed-loop client, optional) <input name="max_concurrency" type="number" min="1" placeholder="unlimited"></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>SLOs for goodput (ms, optional)</legend>
+      <div class="row3">
+        <label>TTFT <input name="slo_ttft" type="number" min="0" step="any"></label>
+        <label>TPOT <input name="slo_tpot" type="number" min="0" step="any"></label>
+        <label>E2E <input name="slo_e2el" type="number" min="0" step="any"></label>
+      </div>
+    </fieldset>
+
+    <details class="calib" id="calib">
+      <summary>Simulator calibration: <b id="calib-device"></b> + frontend <b id="calib-host"></b>
+        <span class="muted small">(how the simulator models the hardware; set from the profiles, not a run parameter)</span></summary>
+      <h4 class="calib-head">GPU profile: model execution <span class="muted small" id="calib-gpu-note"></span></h4>
+      <div class="calib-grid">
+        <label>Compute efficiency <input name="compute_util" type="number" step="0.01" min="0.05" max="1"></label>
+        <label>Memory BW efficiency <input name="mem_bw_util" type="number" step="0.01" min="0.05" max="1"></label>
+        <label>Attention BW efficiency (0 = memory BW) <input name="attn_bw_util" type="number" step="0.01" min="0" max="1"></label>
+        <label>Idle wake-up floor (ms) <input name="idle_wakeup_floor_ms" type="number" step="any" min="0"></label>
+        <label>Step overhead (ms) <input name="step_overhead_ms" type="number" step="any" min="0"></label>
+        <label>Step overhead per seq (µs) <input name="step_overhead_us_per_seq" type="number" step="any" min="0"></label>
+        <label>Step overhead max seqs <input name="step_overhead_max_seqs" type="number" min="0"></label>
+      </div>
+      <h4 class="calib-head">Host CPU profile: API server (HTTP, tokenization, streaming) <span class="muted small" id="calib-host-note"></span></h4>
+      <div class="calib-grid">
+        <label>Frontend in (ms) <input name="frontend_in_ms" type="number" step="any" min="0"></label>
+        <label>Frontend in per prompt token (µs) <input name="frontend_in_us_per_token" type="number" step="any" min="0"></label>
+        <label>Frontend out (ms) <input name="frontend_out_ms" type="number" step="any" min="0"></label>
+        <label>API service (ms) <input name="frontend_service_ms" type="number" step="any" min="0"></label>
+        <label>API service per prompt token (µs) <input name="frontend_service_us_per_token" type="number" step="any" min="0"></label>
+        <label>API service per output token (µs) <input name="frontend_us_per_output_token" type="number" step="any" min="0"></label>
+      </div>
+    </details>
+
+    <div class="actions">
+      <button type="submit" class="primary" id="run-btn" data-mode="sim">Run simulation</button>
+      <button type="button" class="primary" id="real-btn" data-mode="real">Run real vLLM</button>
+      <button type="button" class="primary" id="both-btn" data-mode="both">Run both &amp; compare</button>
+      <button type="button" id="estimate-btn">Quick estimate</button>
+      <button type="button" id="cancel-btn" hidden>Cancel</button>
+      <span id="real-note" class="muted small"></span>
+      <span id="host-note" class="muted small"></span>
+      <span class="server-status"><span id="server-status" class="muted small"></span>
+        <button type="button" class="small" id="server-stop-btn" hidden>Stop vLLM server</button></span>
+    </div>
+  </form>
+
+  <section class="card placement-card" aria-labelledby="pl-heading">
+    <div class="chart-head"><h3 id="pl-heading">Placement</h3>
+      <span class="muted small" id="pl-status">Updates as you edit the model and hardware.</span></div>
+    <div id="config-placement"></div>
+  </section>
+
+  <div class="status-box">
+    <div class="progress" aria-label="progress"><div id="progress-bar"></div></div>
+    <div id="status-text" class="muted">Idle.</div>
+    <pre id="error-box" hidden></pre>
+  </div>
+  <div id="estimate-box" hidden>
+    <h3>Closed-form estimate <span class="muted">(single batch, no scheduler)</span></h3>
+    <div class="table-wrap"><table id="estimate-table"></table></div>
+  </div>
+</section>
+
+<!-- ================= RESULTS ================= -->
+<section id="tab-results" class="panel">
+  <div class="empty" data-empty>Run a simulation or pick a run above.</div>
+  <div data-content hidden>
+    <h2 id="results-title"></h2>
+    <p id="results-sub" class="muted"></p>
+    <div id="kpis" class="kpis"></div>
+    <h3 id="pct-title">Latency percentiles (ms, simulated time)</h3>
+    <div class="table-wrap"><table id="pct-table"></table></div>
+    <div class="chart-head">
+      <h3>Distribution</h3>
+      <div class="seg" id="dist-metric">
+        <button data-m="ttft" class="on">TTFT</button><button data-m="tpot">TPOT</button>
+        <button data-m="itl">ITL</button><button data-m="e2el">E2E</button>
+      </div>
+    </div>
+    <div class="grid2">
+      <figure class="card"><figcaption>Cumulative distribution</figcaption><div class="cv"><canvas id="c-cdf"></canvas></div></figure>
+      <figure class="card"><figcaption>Histogram</figcaption><div class="cv"><canvas id="c-hist"></canvas></div></figure>
+    </div>
+    <div id="results-placement-wrap" hidden>
+      <h3>Placement</h3>
+      <div class="card" id="results-placement"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= TELEMETRY ================= -->
+<section id="tab-telemetry" class="panel">
+  <div class="empty" data-empty>Run a simulation or pick a run above.</div>
+  <div data-content hidden>
+    <p class="muted" id="telemetry-note">Time series over simulated time, aggregated into bins.</p>
+    <div class="grid2">
+      <figure class="card"><figcaption>Requests in the engine</figcaption><div class="cv"><canvas id="c-reqs"></canvas></div></figure>
+      <figure class="card"><figcaption>KV cache usage (%)</figcaption><div class="cv"><canvas id="c-kv"></canvas></div></figure>
+      <figure class="card sim-only"><figcaption>Tokens processed per bin</figcaption><div class="cv"><canvas id="c-batch"></canvas></div></figure>
+      <figure class="card"><figcaption>Generation throughput (tok/s)</figcaption><div class="cv"><canvas id="c-thr"></canvas></div></figure>
+      <figure class="card sim-only"><figcaption>Device busy (%)</figcaption><div class="cv"><canvas id="c-util"></canvas></div></figure>
+      <figure class="card"><figcaption>Preemptions per bin</figcaption><div class="cv"><canvas id="c-preempt"></canvas></div></figure>
+    </div>
+  </div>
+</section>
+
+<!-- ================= COST ================= -->
+<section id="tab-cost" class="panel">
+  <div class="empty" data-empty>Run a simulation or pick a run above.</div>
+  <div class="empty" data-real hidden>A real server has no per-op cost breakdown. Pick a simulated run.</div>
+  <div data-content hidden>
+    <div id="cost-kpis" class="kpis"></div>
+    <div class="grid2">
+      <figure class="card"><figcaption>Total device time by component</figcaption><div class="cv"><canvas id="c-cost-total"></canvas></div></figure>
+      <figure class="card"><figcaption>Component time over simulated time</figcaption><div class="cv"><canvas id="c-cost-time"></canvas></div></figure>
+    </div>
+    <figure class="card wide"><figcaption>Request timeline (first 40 requests): queue, prefill, decode</figcaption><div class="cv tall"><canvas id="c-timeline"></canvas></div></figure>
+  </div>
+</section>
+
+<!-- ================= COMPARE ================= -->
+<section id="tab-compare" class="panel">
+  <div class="compare-layout">
+    <aside class="card run-list">
+      <div class="chart-head"><h3>Saved runs</h3><button id="refresh-runs" class="small">Refresh</button></div>
+      <p class="muted small">Select up to 6.</p>
+      <ul id="compare-list"></ul>
+    </aside>
+    <div class="compare-main">
+      <div class="empty" id="compare-empty">Select runs to compare.</div>
+      <div id="compare-content" hidden>
+        <p class="muted small" id="compare-note" hidden></p>
+        <div class="table-wrap"><table id="compare-table"></table></div>
+        <div class="chart-head">
+          <h3>Distribution overlay</h3>
+          <div class="seg" id="cmp-metric">
+            <button data-m="ttft" class="on">TTFT</button><button data-m="tpot">TPOT</button>
+            <button data-m="itl">ITL</button><button data-m="e2el">E2E</button>
+          </div>
+        </div>
+        <figure class="card"><figcaption>Cumulative distribution</figcaption><div class="cv"><canvas id="c-cmp-cdf"></canvas></div></figure>
+        <figure class="card"><figcaption>Output throughput (tok/s)</figcaption><div class="cv short"><canvas id="c-cmp-thr"></canvas></div></figure>
+        <h3>Over time</h3>
+        <div class="grid2">
+          <figure class="card"><figcaption>Running requests</figcaption><div class="cv"><canvas id="c-cmp-running"></canvas></div></figure>
+          <figure class="card"><figcaption>Waiting requests</figcaption><div class="cv"><canvas id="c-cmp-waiting"></canvas></div></figure>
+          <figure class="card"><figcaption>KV cache usage (%)</figcaption><div class="cv"><canvas id="c-cmp-kv"></canvas></div></figure>
+          <figure class="card"><figcaption>Generation throughput (tok/s)</figcaption><div class="cv"><canvas id="c-cmp-gen"></canvas></div></figure>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= SWEEP ================= -->
+<section id="tab-sweep" class="panel">
+  <div class="card sweep-form">
+    <p class="muted">Uses the Configure tab settings, varying one parameter.</p>
+    <div class="row3">
+      <label>Parameter
+        <select id="sweep-param">
+          <option value="request_rate">Request rate</option>
+          <option value="tp">Tensor parallel</option>
+          <option value="pp">Pipeline parallel</option>
+          <option value="max_num_seqs">Max sequences</option>
+          <option value="max_num_batched_tokens">Max batched tokens</option>
+          <option value="device">Device</option>
+          <option value="host_profile">Host CPU profile</option>
+          <option value="burstiness">Burstiness</option>
+          <option value="compute_util">Compute efficiency</option>
+        </select>
+      </label>
+      <label>Values (comma-separated) <input id="sweep-values" value="1,2,4,8,16"></label>
+      <div class="actions"><button class="primary" id="sweep-btn">Run sweep</button></div>
+    </div>
+  </div>
+  <div class="row3">
+    <label>Sweep <select id="sweep-select"></select></label>
+  </div>
+  <div class="empty" id="sweep-empty">No sweeps yet.</div>
+  <div id="sweep-content" class="grid2" hidden>
+    <figure class="card"><figcaption>Output throughput (tok/s)</figcaption><div class="cv"><canvas id="c-sw-thr"></canvas></div></figure>
+    <figure class="card"><figcaption>TTFT (ms)</figcaption><div class="cv"><canvas id="c-sw-ttft"></canvas></div></figure>
+    <figure class="card"><figcaption>TPOT (ms)</figcaption><div class="cv"><canvas id="c-sw-tpot"></canvas></div></figure>
+    <figure class="card"><figcaption>Latency vs throughput: p99 TPOT (ms) against output tok/s</figcaption><div class="cv"><canvas id="c-sw-curve"></canvas></div></figure>
+  </div>
+</section>
+</main>
+
+<div id="tip" role="tooltip" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
