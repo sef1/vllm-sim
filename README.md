@@ -12,6 +12,10 @@ vLLM-Sim is a plugin for stock **vLLM 0.33.0**. It runs vLLM's own scheduler and
 
 *The UI's Compare tab: a simulated run (blue) and a real `vllm serve` run (orange) of the same workload on 4 × A100 (TP=4) at 8 req/s. The simulated run used a GPU profile calibrated on that machine; with the uncalibrated defaults, results differ more.*
 
+![The Compare tab's summary table for the same two runs: duration, throughput, TTFT, TPOT, ITL and end-to-end latency, peak running/waiting requests and peak KV-cache usage, with the simulated values within about 3% of the real ones](docs/table_compare_a100.png)
+
+*The summary table for the same two runs. Percentages are the simulated run's difference from the real one.*
+
 Some command, environment-variable and UI names still use the project's earlier name, **PredSim** (for example `PREDSIM_ENABLE` and the `predsim` vLLM platform plugin).
 
 ## Quick start
@@ -36,6 +40,17 @@ vllm-sim bench \
 The command prints a result table, then a `RUN_ID <id>` line, and saves the run to `runs/<id>.json` under the current directory. Use `vllm-sim bench --help` for workload and engine options, `vllm-sim sweep --help` to vary one setting across runs, `vllm-sim workloads` to list the [common workloads](#workloads) such as ShareGPT, and `vllm-sim profiles` to list the calibration profiles that are installed.
 
 No calibration profiles are bundled. Without one, the simulator uses generic efficiency defaults (60% of peak compute, 80% of peak memory bandwidth) and no serving overheads. For closer estimates, supply or measure a profile as described in [Calibration profiles](#calibration-profiles).
+
+### Run the UI
+
+To use the web UI instead of the command line, install the `ui` extra and start the app from the repository root:
+
+```bash
+python -m pip install -e '.[ui]'
+python ui/app.py                  # then open http://localhost:5000
+```
+
+See [UI](#ui) for the port, remote access and other settings.
 
 ## Install
 
