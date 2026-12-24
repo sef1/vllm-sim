@@ -3,6 +3,7 @@
 """Turn a simulation into `vllm bench serve`-compatible results + telemetry."""
 from __future__ import annotations
 
+import math
 from dataclasses import asdict
 
 import numpy as np
@@ -52,17 +53,42 @@ def _bucketize(steps: list[dict], sched: list[dict], dur: float,
              "running": 0.0, "waiting": 0.0, "kv_usage": 0.0, "_n": 0,
              "prefix_queries": 0, "prefix_hits": 0,
              **{g: 0.0 for g in STEP_GROUPS}} for k in range(n_bins)]
-    idx = lambda t: min(int(t / width), n_bins - 1)  # noqa: E731
+    idx = lambda t: min(max(int(t / width), 0), n_bins - 1)  # noqa: E731
+
+    def spread(t0: float, t1: float):
+        """(bin, fraction) pairs splitting the interval [t0, t1] by overlap.
+
+        A step or sample can be longer than a bin; counting it all in one bin
+        leaves its neighbours empty, so rates alternate between 0 and spikes.
+        """
+        t0 = max(t0, 0.0)
+        if t1 <= t0:
+            yield idx(t1), 1.0
+            return
+        for k in range(idx(t0), idx(t1) + 1):
+            hi = (k + 1) * width if k < n_bins - 1 else math.inf
+            ov = min(t1, hi) - max(t0, k * width)
+            if ov > 0:
+                yield k, ov / (t1 - t0)
+
     for s in steps:
-        b = bins[idx(s["t"])]
-        b["busy"] += s["dt"]
-        b["prefill_tokens"] += s["prefill_tokens"]
-        b["decode_tokens"] += s["decode_tokens"]
-        for g in STEP_GROUPS:
-            b[g] += s["groups"][g]
+        for k, f in spread(s["t"], s["t"] + s["dt"]):
+            b = bins[k]
+            b["busy"] += s["dt"] * f
+            b["prefill_tokens"] += s["prefill_tokens"] * f
+            b["decode_tokens"] += s["decode_tokens"] * f
+            for g in STEP_GROUPS:
+                b[g] += s["groups"][g] * f
+    prev_t = None
     for r in sched:
+        # Generated tokens accrued since the row's interval start: the model
+        # step it closes (sim) or the previous poll (real server).
+        t0 = r.get("t0", r["t"] if prev_t is None else prev_t)
+        prev_t = r["t"]
+        for k, f in spread(t0, r["t"]):
+            bins[k]["gen_tokens"] += r.get("gen_tokens", 0) * f
         b = bins[idx(r["t"])]
-        for k in ("gen_tokens", "preempted", "finished", "prefix_queries", "prefix_hits"):
+        for k in ("preempted", "finished", "prefix_queries", "prefix_hits"):
             b[k] += r.get(k, 0)
         if "kv_usage" not in r:  # iteration-only row: carries no scheduler levels
             continue

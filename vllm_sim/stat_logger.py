@@ -17,7 +17,15 @@ class SimStatLogger(StatLoggerBase):
 
     def record(self, scheduler_stats, iteration_stats, mm_cache_stats=None,
                engine_idx: int = 0):
-        row = {"t": self.clock.now}
+        now = self.clock.now
+        # The interval this row's counters accrued over: from the start of the
+        # latest model step (or the previous row, if later) to now. Used to
+        # spread token counts over time when bucketing the series.
+        rec = self.recorder
+        t0 = rec.steps[-1]["t"] if rec.steps else now
+        if rec.sched:
+            t0 = max(t0, rec.sched[-1]["t"])
+        row = {"t": now, "t0": min(t0, now)}
         if scheduler_stats is not None:
             pc = scheduler_stats.prefix_cache_stats
             row.update(
