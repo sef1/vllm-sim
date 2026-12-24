@@ -64,18 +64,21 @@ def _bucketize(steps: list[dict], sched: list[dict], dur: float,
         b = bins[idx(r["t"])]
         for k in ("gen_tokens", "preempted", "finished", "prefix_queries", "prefix_hits"):
             b[k] += r.get(k, 0)
+        if "kv_usage" not in r:  # iteration-only row: carries no scheduler levels
+            continue
         b["running"] += r.get("running", 0)
         b["waiting"] += r.get("waiting", 0)
-        b["kv_usage"] = max(b["kv_usage"], r.get("kv_usage", 0.0))
+        b["kv_usage"] = max(b["kv_usage"], r["kv_usage"])
         b["_n"] += 1
-    last = {"running": 0.0, "waiting": 0.0}
+    last = {"running": 0.0, "waiting": 0.0, "kv_usage": 0.0}
     for b in bins:
         n = b.pop("_n")
         if n:
             b["running"] /= n
             b["waiting"] /= n
-            last = {"running": b["running"], "waiting": b["waiting"]}
-        else:  # no engine iteration in this bin: hold the last level
+            last = {"running": b["running"], "waiting": b["waiting"],
+                    "kv_usage": b["kv_usage"]}
+        else:  # no scheduler stats in this bin: hold the last level
             b.update(last)
         b["gen_throughput"] = b["gen_tokens"] / width
         b["utilization"] = b["busy"] / width
